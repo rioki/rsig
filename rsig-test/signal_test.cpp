@@ -222,3 +222,19 @@ TEST(signal, life_time)
     running = false;
     f.get();
 }
+
+TEST(signal, disconnect_during_emit)
+{
+    auto sig = rsig::signal<>{};
+    auto count = 0;
+    auto con = rsig::connection{};
+
+    sig.connect([&] { con.disconnect(); });
+    con = sig.connect([&] { ++count; });
+
+    EXPECT_EQ(sig.emit(), 2u);
+    EXPECT_EQ(count, 1);
+
+    EXPECT_EQ(sig.emit(), 1u);
+    EXPECT_EQ(count, 1);
+}
