@@ -33,8 +33,8 @@ connection order.
 
 ### Observer Count
 
-The return value of `emit()` is the number of observers registered when the
-emission snapshot was taken. This is useful when an event needs a default
+For `rsig::signal<Args...>`, the return value of `emit()` is the number of
+observers registered when the emission snapshot was taken. This is useful when an event needs a default
 action if nobody is listening:
 
 ```cpp
@@ -45,8 +45,7 @@ if (quit_handlers.emit() == 0u)
 ```
 
 This avoids a race between checking for observers and emitting the signal.
-With a custom dispatcher, the count does not indicate how many observers
-have completed execution.
+Custom dispatchers define their own return type and semantics.
 
 ## Lifetime
 
@@ -167,6 +166,12 @@ Its call operator receives the snapshot as a vector of
 `rsig::observer<Args...>` objects followed by the emitted arguments.
 It must be callable on a const dispatcher object.
 
+The return value of the dispatcher becomes the return value of `emit()`.
+The default `serial_dispatch` returns `size_t`, preserving the observer count
+contract of `rsig::signal`. A fire-and-forget dispatcher can return `void`,
+while a completion-aware dispatcher can return a `std::future<void>` or a
+scheduler-specific completion handle. rsig does not impose a common result type.
+
 For example, an asynchronous signal can be implemented using the application's
 existing scheduling infrastructure. The dispatcher receives a scheduler
 instance through its constructor:
@@ -206,8 +211,9 @@ template <typename... Args>
 using async_signal = rsig::basic_signal<async_dispatch, Args...>;
 ```
 
-The resulting signal has the same interface as a regular signal, with
-the dispatcher instance supplied at construction:
+The resulting signal uses the same connection and emission interface as a
+regular signal, with the dispatcher instance supplied at construction.
+Since this dispatcher returns `void`, so does `emit()`:
 
 ```cpp
 auto sched = scheduler{};
@@ -226,7 +232,29 @@ and may execute concurrently. The scheduled tasks own their observer handles
 and copies of the emitted arguments.
 
 The scheduler must remain alive while the signal uses it. Its implementation
-is outside the scope of this example.
+is outside the scope of this example. This example copies arguments into each
+scheduled task and is intended for copyable value arguments.
+
+### Tracking Completion
+
+A dispatcher can instead return a completion object representing the entire
+emission. For example, a dispatcher returning `std::future<void>` could be
+used as follows:
+
+```cpp
+auto completion = changed.emit(42);
+completion.get();
+```
+
+This assumes `changed` uses a completion-aware dispatcher, rather than the
+fire-and-forget dispatcher above. Such a dispatcher is responsible for making
+the completion object ready when all invocations belonging to the emission
+have finished, including defining how failures are reported.
+
+Completion belongs to the emission, not the connection. Disconnecting an
+observer does not cancel or wait for outstanding invocations. Before destroying
+objects referenced by observers, callers must synchronize all relevant
+outstanding emissions or otherwise ensure the objects remain alive.
 
 ## Integration
 
