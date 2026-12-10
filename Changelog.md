@@ -9,18 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Introduced `basic_signal` with compile-time dispatcher policies for custom execution strategies, including asynchronous and parallel dispatch.
+- Introduced `basic_signal` with compile-time dispatcher policies for custom execution strategies.
 - Added support for move-only observers and persistent callable identity.
 - Enabled recursive emission and connecting or disconnecting observers during emission.
-- Added tests for dispatcher integration, argument forwarding, observer identity and move-only observers.
 - Added installable CMake package configuration and the `rsig::rsig` target.
 
 ### Changed
 
-- **Breaking:** Requires C++23 and a standard library supporting `std::move_only_function`.
-- **Breaking:** Emission takes a snapshot of observers and releases the registration mutex before dispatch. Concurrent emissions may invoke the same observer concurrently.
-- **Breaking:** Disconnection affects future snapshots only; it does not wait for or cancel outstanding observer invocations.
-- `emit()` returns the number of observers in the emission snapshot, regardless of dispatcher execution strategy.
+- Requires C++23 and a standard library supporting `std::move_only_function`.
+- Emission takes a snapshot of observers and releases the registration mutex before dispatch. Concurrent emissions may invoke the same observer concurrently.
 - `signal<Args...>` is now an alias for `basic_signal<serial_dispatch, Args...>`. Ordinary signal declarations and usage remain unchanged.
 - Updated the build to CMake 4.2 and CTest discovery. Removed the standalone Visual Studio solution and project files.
 - CMake package compatibility is restricted to the same minor version during initial development.

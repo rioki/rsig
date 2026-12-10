@@ -228,14 +228,6 @@ and copies of the emitted arguments.
 The scheduler must remain alive while the signal uses it. Its implementation
 is outside the scope of this example.
 
-This example is intended for copyable value arguments. A production dispatcher
-must define its argument ownership and exception handling policies, ensure
-that referenced objects remain valid and support concurrent scheduling if
-the signal can be emitted concurrently.
-
-The dispatcher policy is selected at compile time. rsig does not impose a
-thread pool, scheduler or additional type-erased dispatch interface.
-
 ## Integration
 
 rsig requires a C++23 compiler and standard library with support for
