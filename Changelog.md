@@ -19,7 +19,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Requires C++23 and a standard library supporting `std::move_only_function`.
 - Emission takes a snapshot of observers and releases the registration mutex before dispatch. Concurrent emissions may invoke the same observer concurrently.
 - Disconnection removes observers from future snapshots without waiting for or cancelling outstanding invocations.
 - The observer count returned by `emit()` is now a contract of `serial_dispatch`, rather than `basic_signal`. The return type and behaviour of ordinary `rsig::signal` emissions remain unchanged on successful completion.

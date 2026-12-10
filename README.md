@@ -1,6 +1,6 @@
 # rioki's signal library
 
-rsig is a small, header-only C++23 signal/slot library. It provides thread-safe
+rsig is a small, header-only C++20 signal/slot library. It provides thread-safe
 observer registration, automatic disconnection and customizable dispatch.
 
 ## Getting Started
@@ -181,7 +181,7 @@ instance through its constructor:
 class scheduler
 {
 public:
-    void schedule(std::move_only_function<void()> task);
+    void schedule(std::function<void()> task);
 };
 
 template <typename... Args>
@@ -258,8 +258,8 @@ outstanding emissions or otherwise ensure the objects remain alive.
 
 ## Integration
 
-rsig requires a C++23 compiler and standard library with support for
-`std::move_only_function`. Include `<rsig/rsig.h>` to use the library.
+rsig requires a C++20 compiler and standard library. Include `<rsig/rsig.h>`
+to use the library.
 
 For an installed CMake package:
 

@@ -23,11 +23,14 @@
 
 #include <cassert>
 
+#include <concepts>
+#include <cstddef>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -36,28 +39,81 @@ namespace rsig
     using connection_id = size_t;
 
     template <typename... Args>
-    struct observer
+    class observer
     {
-        using fun_t = std::move_only_function<void(Args...)>;
-
-        std::shared_ptr<fun_t> handler;
-
-        observer() = default;
-
-        explicit observer(fun_t fun)
-        : handler(std::make_shared<fun_t>(std::move(fun))) {}
-
-        explicit operator bool () const
+        struct basic_handler
         {
-            return handler && static_cast<bool>(*handler);
+            virtual ~basic_handler() = default;
+            virtual void invoke(Args&&... args) = 0;
+        };
+
+        template <typename F>
+        struct handler : basic_handler
+        {
+            F fun;
+
+            template <typename T>
+            explicit handler(T&& fun)
+            : fun(std::forward<T>(fun)) {}
+
+            void invoke(Args&&... args) override
+            {
+                std::invoke(fun, std::forward<Args>(args)...);
+            }
+        };
+
+        template <typename F>
+        static bool is_empty(const F& fun)
+        {
+            if constexpr (std::is_pointer_v<F> || std::is_member_pointer_v<F>)
+                return fun == nullptr;
+            else
+                return false;
+        }
+
+        template <typename Signature>
+        static bool is_empty(const std::function<Signature>& fun)
+        {
+            return !fun;
+        }
+
+#if defined(__cpp_lib_move_only_function)
+        template <typename Signature>
+        static bool is_empty(const std::move_only_function<Signature>& fun)
+        {
+            return !fun;
+        }
+#endif
+
+    public:
+        observer() = default;
+        observer(std::nullptr_t) noexcept {}
+
+        template <typename F>
+            requires (!std::same_as<std::remove_cvref_t<F>, observer> &&
+                      std::is_constructible_v<std::decay_t<F>, F> &&
+                      std::is_invocable_r_v<void, std::decay_t<F>&, Args...>)
+        observer(F&& fun)
+        {
+            if (!is_empty(fun))
+            {
+                impl = std::make_shared<handler<std::decay_t<F>>>(std::forward<F>(fun));
+            }
+        }
+
+        explicit operator bool () const noexcept
+        {
+            return static_cast<bool>(impl);
         }
 
         void operator () (Args... args) const
         {
-            assert(handler);
-            assert(*handler);
-            (*handler)(std::forward<Args>(args)...);
+            assert(impl);
+            impl->invoke(std::forward<Args>(args)...);
         }
+
+    private:
+        std::shared_ptr<basic_handler> impl;
     };
 
     template <typename... Args>
@@ -86,7 +142,7 @@ namespace rsig
     >
     struct signal_state : basic_signal_state
     {
-        using fun_t = std::move_only_function<void(Args...)>;
+        using fun_t = observer<Args...>;
 
         mutable std::mutex                              mutex;
         connection_id                                   last_id = 0;
@@ -176,7 +232,7 @@ namespace rsig
     class basic_signal
     {
     public:
-        using fun_t = std::move_only_function<void(Args...)>;
+        using fun_t = observer<Args...>;
 
         //! Constructor
         basic_signal()

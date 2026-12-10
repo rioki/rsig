@@ -118,3 +118,34 @@ TEST(dispatcher, observer_identity)
     EXPECT_EQ(result, 2);
 }
 
+TEST(dispatcher, invalid_observer)
+{
+    auto sig = rsig::signal<>{};
+    auto null_fun = static_cast<void(*)()>(nullptr);
+
+    EXPECT_THROW(sig.connect(nullptr), std::invalid_argument);
+    EXPECT_THROW(sig.connect(null_fun), std::invalid_argument);
+    EXPECT_THROW(sig.connect(std::function<void()>{}), std::invalid_argument);
+    EXPECT_THROW(sig.connect({}), std::invalid_argument);
+    EXPECT_EQ(sig.emit(), 0u);
+}
+
+TEST(dispatcher, member_function_observer)
+{
+    struct receiver
+    {
+        int value = 0;
+
+        void set(int v)
+        {
+            value = v;
+        }
+    };
+
+    auto sig = rsig::signal<receiver&, int>{};
+    auto target = receiver{};
+
+    sig.connect(&receiver::set);
+    EXPECT_EQ(sig.emit(target, 42), 1u);
+    EXPECT_EQ(target.value, 42);
+}

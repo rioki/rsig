@@ -7,7 +7,7 @@ include(CTest)
 
 add_library(rsig INTERFACE)
 add_library(rsig::rsig ALIAS rsig)
-target_compile_features(rsig INTERFACE cxx_std_23)
+target_compile_features(rsig INTERFACE cxx_std_20)
 target_include_directories(rsig INTERFACE
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
