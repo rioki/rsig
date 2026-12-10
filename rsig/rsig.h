@@ -63,13 +63,14 @@ namespace rsig
     template <typename... Args>
     struct serial_dispatch
     {
-        void operator () (const std::vector<observer<Args...>>& tasks, Args... args) const
+        size_t operator () (const std::vector<observer<Args...>>& tasks, Args... args) const
         {
             for (const auto& task : tasks)
             {
                 assert(task);
                 task(args...);
             }
+            return tasks.size();
         }
     };
 
@@ -136,12 +137,9 @@ namespace rsig
             return result;
         }
 
-        size_t emit(Args... args) const
+        decltype(auto) emit(Args... args) const
         {
-            auto tasks = snapshot();
-            auto count = tasks.size();
-            dispatch(std::move(tasks), std::forward<Args>(args)...);
-            return count;
+            return dispatch(snapshot(), std::forward<Args>(args)...);
         }
     };
 
@@ -236,7 +234,7 @@ namespace rsig
         //!
         //! @param args the values of this signal event
         //! @return the number of called functions
-        size_t emit(Args... args) const
+        decltype(auto) emit(Args... args) const
         {
             assert(state);
             return state->emit(std::forward<Args>(args)...);

@@ -28,12 +28,13 @@ struct deferred_dispatch
 {
     std::vector<std::function<void()>>* queue;
 
-    void operator()(std::vector<rsig::observer<Args...>> tasks, Args... args) const
+    size_t operator()(std::vector<rsig::observer<Args...>> tasks, Args... args) const
     {
         for (auto& task : tasks)
         {
             queue->push_back(std::bind(std::move(task), args...));
         }
+        return tasks.size();
     }
 };
 
