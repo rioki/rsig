@@ -168,35 +168,50 @@ Its call operator receives the snapshot as a vector of
 It must be callable on a const dispatcher object.
 
 For example, an asynchronous signal can be implemented using the application's
-existing scheduling infrastructure:
+existing scheduling infrastructure. The dispatcher receives a scheduler
+instance through its constructor:
 
 ```cpp
 // Provided by your application's scheduling infrastructure.
-void schedule(std::move_only_function<void()> task);
+class scheduler
+{
+public:
+    void schedule(std::move_only_function<void()> task);
+};
 
 template <typename... Args>
-struct async_dispatch
+class async_dispatch
 {
+public:
+    explicit async_dispatch(scheduler& sched)
+        : sched(sched)
+    {}
+
     void operator()(std::vector<rsig::observer<Args...>> tasks,
                     Args... args) const
     {
         for (auto& task : tasks)
         {
-            schedule([task = std::move(task), ...args = args] {
+            sched.schedule([task = std::move(task), ...args = args] {
                 task(args...);
             });
         }
     }
+
+private:
+    scheduler& sched;
 };
 
 template <typename... Args>
 using async_signal = rsig::basic_signal<async_dispatch, Args...>;
 ```
 
-The resulting signal has the same interface as a regular signal:
+The resulting signal has the same interface as a regular signal, with
+the dispatcher instance supplied at construction:
 
 ```cpp
-auto changed = async_signal<int>{};
+auto sched = scheduler{};
+auto changed = async_signal<int>{async_dispatch<int>{sched}};
 
 changed.connect([](int value) {
     // Executed asynchronously.
@@ -205,10 +220,13 @@ changed.connect([](int value) {
 changed.emit(42);
 ```
 
-Assuming `schedule()` enqueues work without waiting for completion, this is
-fire-and-forget dispatch. Each observer is scheduled independently and may
-execute concurrently. The scheduled tasks own their observer handles and
-copies of the emitted arguments.
+Assuming `scheduler::schedule()` enqueues work without waiting for completion,
+this is fire-and-forget dispatch. Each observer is scheduled independently
+and may execute concurrently. The scheduled tasks own their observer handles
+and copies of the emitted arguments.
+
+The scheduler must remain alive while the signal uses it. Its implementation
+is outside the scope of this example.
 
 This example is intended for copyable value arguments. A production dispatcher
 must define its argument ownership and exception handling policies, ensure
