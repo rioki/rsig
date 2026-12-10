@@ -49,6 +49,7 @@ if(BUILD_TESTING)
   add_executable(rsig-test
     rsig-test/signal_test.cpp
     rsig-test/slot_test.cpp
+    rsig-test/dispatcher_test.cpp
   )
   target_link_libraries(rsig-test PRIVATE rsig::rsig GTest::gtest GTest::gtest_main)
   gtest_discover_tests(rsig-test)

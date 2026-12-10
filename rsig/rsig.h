@@ -27,10 +27,25 @@
 #include <mutex>
 #include <memory>
 #include <utility>
+#include <stdexcept>
+#include <vector>
 
 namespace rsig
 {
     using connection_id = size_t;
+
+    template <typename... Args>
+    struct serial_dispatch
+    {
+        void operator () (const std::vector<std::function<void(Args...)>>& tasks, Args... args) const
+        {
+            for (const auto& task : tasks)
+            {
+                assert(task);
+                task(args...);
+            }
+        }
+    };
 
     struct basic_signal_state
     {
@@ -38,12 +53,19 @@ namespace rsig
         virtual void disconnect(connection_id id) = 0;
     };
 
-    template <typename... Args>
+    template <
+        template <typename...> typename Dispatcher,
+        typename... Args
+    >
     struct signal_state : basic_signal_state
     {
         mutable std::mutex                              mutex;
         connection_id                                   last_id = 0;
         std::map<size_t, std::function<void (Args...)>> observers;
+        [[no_unique_address]] Dispatcher<Args...>       dispatch;
+
+        explicit signal_state(Dispatcher<Args...> dispatch = {})
+        : dispatch(std::move(dispatch)) {}
 
         connection_id connect(std::function<void(Args...)> fun)
         {
@@ -68,14 +90,27 @@ namespace rsig
             }
         }
 
-        size_t emit(Args... args)
+        auto snapshot() const
         {
             auto lk = std::lock_guard(mutex);
-            for (auto& [id, fun] : observers)
+
+            auto result = std::vector<std::function<void(Args...)>>{};
+            result.reserve(observers.size());
+
+            for (const auto& [id, fun] : observers)
             {
-                fun(args...);
+                result.push_back(fun);
             }
-            return observers.size();
+
+            return result;
+        }
+
+        size_t emit(Args... args) const
+        {
+            auto tasks = snapshot();
+            auto count = tasks.size();
+            dispatch(std::move(tasks), std::forward<Args>(args)...);
+            return count;
         }
     };
 
@@ -105,27 +140,33 @@ namespace rsig
     //! emits the signal is the same that will call the functions. The signal
     //! is secured by a mutex, thus it may create contention when emitting
     //! a signal with a function that runs long.
-    template <typename... Args>
-    class signal
+    template <
+        template <typename...> typename Dispatcher,
+        typename... Args
+    >
+    class basic_signal
     {
     public:
         //! Constructor
-        signal()
-        : state(std::make_shared<signal_state<Args...>>()) {}
+        basic_signal()
+        : state(std::make_shared<signal_state<Dispatcher, Args...>>()) {}
+
+        basic_signal(Dispatcher<Args...> dispatch)
+        : state(std::make_shared<signal_state<Dispatcher, Args...>>(std::move(dispatch))) {}
 
         //! Move Constructor
-        signal(signal<Args...>&& other) noexcept
+        basic_signal(basic_signal&& other) noexcept
         : state(std::move(other.state)) {}
 
         //! Destructor
-        ~signal() = default;
+        ~basic_signal() = default;
 
         //! Move Assignment
-        signal<Args...>& operator = (signal<Args...>&& other) noexcept
+        basic_signal& operator = (basic_signal&& other) noexcept
         {
             if (this != &other)
             {
-                state = std::move(other.state);
+                state    = std::move(other.state);
             }
             return *this;
         }
@@ -169,12 +210,14 @@ namespace rsig
         }
 
     private:
-        std::shared_ptr<signal_state<Args...>> state;
+        std::shared_ptr<signal_state<Dispatcher, Args...>> state;
 
-        signal(const signal<Args...>&) = delete;
-        signal<Args...>& operator = (const signal<Args...>&) = delete;
+        basic_signal(const basic_signal&) = delete;
+        basic_signal& operator = (const basic_signal&) = delete;
     };
 
+    template <typename... Args>
+    using signal = basic_signal<serial_dispatch, Args...>;
 
     //! Helper for Automatic Disconnection
     //!
