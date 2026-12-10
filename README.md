@@ -1,139 +1,283 @@
 # rioki's signal library
 
+rsig is a small, header-only C++20 signal/slot library. It provides thread-safe
+observer registration, automatic disconnection and customizable dispatch.
+
 ## Getting Started
 
-rsig provides a signal class that is simple and thread safe. All you need to do 
-is create a signal, hock up a function to it and start handling events.
-
-For the start, let's take this contrived example:
+Create a signal with the argument types you want to pass to its observers,
+connect functions to it and emit the signal whenever necessary.
 
 ```cpp
-rsig::signal<unsigned int, unsigned int> processing_signal;
+#include <rsig/rsig.h>
+#include <iostream>
 
-processing_signal.connect([&] (auto done, auto total) {
-    auto percent = static_cast<float>(done) / static_cast<float>(total) * 100.0f;
-    std::cout << "Handled " << done << " of " << total << " [" << percent << "%]" << std::endl;
-});
-
-for (auto i = 0u; i < items.size(); i++)
+int main()
 {
-    process_item(items[i]);
-    processing_signal.emit(i+1, items.size());
+    auto processing_signal = rsig::signal<unsigned int, unsigned int>{};
+
+    processing_signal.connect([](auto done, auto total) {
+        auto percent = static_cast<float>(done) / total * 100.0f;
+        std::cout << "Handled " << done << " of " << total
+                  << " [" << percent << "%]\n";
+    });
+
+    processing_signal.emit(1u, 10u);
 }
 ```
 
-Although contrived, this example shows the basic usage pattern of rsig. You
-create a signal, connect any number of observers and emit signals when ever 
-necessary.
+A signal without arguments is declared as `rsig::signal<>`. You can connect
+any number of observers, including functions, lambdas and callable objects.
+By default, observers are called synchronously on the emitting thread, in
+connection order.
 
-## Life Time
+### Observer Count
 
-But life is not so simple, take the following a bit less contrived example. 
-You have a mouse class, a bit like so:
+For `rsig::signal<Args...>`, the return value of `emit()` is the number of
+observers registered when the emission snapshot was taken. This is useful when an event needs a default
+action if nobody is listening:
 
 ```cpp
-class Mouse
+if (quit_handlers.emit() == 0u)
 {
-public:
-
-    rsig::signal<int, int>& get_move_signal()
-    {
-        return move_signal;
-    }
-
-    void update()
-    {
-        // get x and y from the OS
-        move_signal.emit(x, y);
-    }
-
-private:
-    rsig::signal<int, int> move_signal;
-};
+    stop();
+}
 ```
 
-If you want to observe the mouse motion in a game, you would write a player
-controller a bit like so:
+This avoids a race between checking for observers and emitting the signal.
+Custom dispatchers define their own return type and semantics.
+
+## Lifetime
+
+A connection is an opaque handle to an observer registration. Keep the handle
+if you need to disconnect the observer later.
+
+```cpp
+auto moved = rsig::signal<int, int>{};
+
+auto con = moved.connect([](int x, int y) {
+    // Handle mouse movement.
+});
+
+moved.emit(100, 200);
+con.disconnect();
+```
+
+Destroying a connection handle does not disconnect its observer. A connection
+can outlive its signal without keeping the signal alive.
+
+### Automatic Disconnection
+
+Use `rsig::slot` to manage a connection through RAII:
 
 ```cpp
 class PlayerController
 {
 public:
-    void activate(Mouse& mouse)
+    void activate(rsig::signal<int, int>& moved)
     {
-        move_con = mouse.get_move_signal().connect([this] (auto x, auto y) {
+        move_slot = moved.connect([this](auto x, auto y) {
             control(x, y);
         });
     }
 
-    void deactivate(Mouse& mouse)
-    {
-        mouse.get_move_signal().disconnect(move_con);
-    }
-
-    void control(int x, int y)
-    {
-        // magic and unicorns
-    }
-
-private:
-    rsig::connection move_con;
-};
-```
-
-The connection object is a opaque handle to the handler registration. All you
-need to do is save that handle and pass it to disconnect once you are done with 
-handling events.
-
-## Automatic Lifetime 
-
-Using the slot class you can capture the connection and make it automatically 
-disconnect. Given the above example, this would look like this:
-
-```cpp
-class PlayerController
-{
-public:
-    void activate(Mouse& mouse)
-    {
-        move_slot = mouse.get_move_signal().connect([this] (auto x, auto y) {
-            control(x, y);
-        });
-    }
-
-    void deactivate(Mouse& mouse)
+    void deactivate()
     {
         move_slot.disconnect();
     }
 
+private:
     void control(int x, int y)
     {
         // magic and unicorns
     }
 
-private:
     rsig::slot move_slot;
 };
 ```
 
-In this example, we are still manually disconnecting, but should for whatever reason
-deactivate never be called, the singal would still be disconnected when move_slot 
-goes out of scope.
+The slot disconnects automatically when destroyed or replaced. It may also
+outlive the signal. Explicit disconnection is possible when needed.
+
+Disconnection removes the observer from future emission snapshots. It does
+not wait for running observers or cancel pending invocations. In the example
+above, the caller must ensure that no outstanding invocation accesses the
+controller after its lifetime ends. This matters whenever emissions overlap
+with destruction, particularly with asynchronous dispatch.
+
+## Emission Semantics
+
+Each emission takes a snapshot of the registered observers before dispatch.
+The snapshot shares ownership of callable objects rather than copying them.
+
+- Observers can connect or disconnect themselves or other observers during emission.
+- Changes to registrations affect subsequent snapshots, not the current snapshot.
+- Recursive emission is supported; each emission takes its own snapshot.
+- Mutable callable state persists between emissions.
+- Move-only callable objects and lambda captures are supported.
+
+For example, an observer can own a unique pointer:
+
+```cpp
+auto sig = rsig::signal<int>{};
+
+sig.connect([count = std::make_unique<int>(0)](int value) {
+    *count += value;
+});
+
+sig.emit(1);
+sig.emit(2);
+```
+
+Value arguments are copied for each observer by the default dispatcher.
+Reference arguments retain their reference semantics. Move-only value
+arguments and rvalue-reference arguments are not supported by the default
+multicast dispatcher.
+
+Exceptions thrown by observers propagate to the caller with the default
+dispatcher and interrupt the current emission. Custom dispatchers define their
+own exception handling semantics.
 
 ## Thread Safety
 
-The signal class is written with multi-threading in mind. You can connect and
-disconnect handlers while emitting events. The signal is protected by a mutex,
-the downside is that it may block while signal emission is handled. 
+Signal bookkeeping is thread safe. Multiple threads may connect, disconnect and
+emit on the same signal, provided the signal remains alive and is not moved
+concurrently.
 
-## Caveats
+The internal mutex protects observer registration and snapshot creation. It is
+not held while observers are invoked. Even with the default serial dispatcher,
+concurrent emissions may invoke the same observer concurrently.
 
-Though shalt not emit signals recursively. For one, the built in mutex will block,
-but even if that was not the case you would probably run into weird and undefined
-behavior. 
+Synchronization of observer state, referenced arguments and captured objects
+is the responsibility of the caller. Connection and slot handles themselves
+must not be concurrently modified without synchronization.
 
-Though shalt not connect or disconnect from a signal handler. Again the mutex
-is the party pooper here. Although it is possible to make connect and disconnect
-from a hanlder possible, but to do this the handler list needs to be copied on
-every signal emission. This is a huge performance hit, which is unreasonable 
-for a use case that is a bad idea anyway. 
+## Custom Dispatchers
+
+The default signal is an alias for a policy-based signal:
+
+```cpp
+template <typename... Args>
+using signal = basic_signal<serial_dispatch, Args...>;
+```
+
+A dispatcher is a class template parameterized by the signal's argument types.
+Its call operator receives the snapshot as a vector of
+`rsig::observer<Args...>` objects followed by the emitted arguments.
+It must be callable on a const dispatcher object.
+
+The return value of the dispatcher becomes the return value of `emit()`.
+The default `serial_dispatch` returns `size_t`, preserving the observer count
+contract of `rsig::signal`. A fire-and-forget dispatcher can return `void`,
+while a completion-aware dispatcher can return a `std::future<void>` or a
+scheduler-specific completion handle. rsig does not impose a common result type.
+
+For example, an asynchronous signal can be implemented using the application's
+existing scheduling infrastructure. The dispatcher receives a scheduler
+instance through its constructor:
+
+```cpp
+// Provided by your application's scheduling infrastructure.
+class scheduler
+{
+public:
+    void schedule(std::function<void()> task);
+};
+
+template <typename... Args>
+class async_dispatch
+{
+public:
+    explicit async_dispatch(scheduler& sched)
+        : sched(sched)
+    {}
+
+    void operator()(std::vector<rsig::observer<Args...>> tasks,
+                    Args... args) const
+    {
+        for (auto& task : tasks)
+        {
+            sched.schedule([task = std::move(task), ...args = args] {
+                task(args...);
+            });
+        }
+    }
+
+private:
+    scheduler& sched;
+};
+
+template <typename... Args>
+using async_signal = rsig::basic_signal<async_dispatch, Args...>;
+```
+
+The resulting signal uses the same connection and emission interface as a
+regular signal, with the dispatcher instance supplied at construction.
+Since this dispatcher returns `void`, so does `emit()`:
+
+```cpp
+auto sched = scheduler{};
+auto changed = async_signal<int>{async_dispatch<int>{sched}};
+
+changed.connect([](int value) {
+    // Executed asynchronously.
+});
+
+changed.emit(42);
+```
+
+Assuming `scheduler::schedule()` enqueues work without waiting for completion,
+this is fire-and-forget dispatch. Each observer is scheduled independently
+and may execute concurrently. The scheduled tasks own their observer handles
+and copies of the emitted arguments.
+
+The scheduler must remain alive while the signal uses it. Its implementation
+is outside the scope of this example. This example copies arguments into each
+scheduled task and is intended for copyable value arguments.
+
+### Tracking Completion
+
+A dispatcher can instead return a completion object representing the entire
+emission. For example, a dispatcher returning `std::future<void>` could be
+used as follows:
+
+```cpp
+auto completion = changed.emit(42);
+completion.get();
+```
+
+This assumes `changed` uses a completion-aware dispatcher, rather than the
+fire-and-forget dispatcher above. Such a dispatcher is responsible for making
+the completion object ready when all invocations belonging to the emission
+have finished, including defining how failures are reported.
+
+Completion belongs to the emission, not the connection. Disconnecting an
+observer does not cancel or wait for outstanding invocations. Before destroying
+objects referenced by observers, callers must synchronize all relevant
+outstanding emissions or otherwise ensure the objects remain alive.
+
+## Integration
+
+rsig requires a C++20 compiler and standard library. Include `<rsig/rsig.h>`
+to use the library.
+
+For an installed CMake package:
+
+```cmake
+find_package(rsig CONFIG REQUIRED)
+target_link_libraries(my_target PRIVATE rsig::rsig)
+```
+
+Alternatively, add the source directory to your CMake project:
+
+```cmake
+add_subdirectory(rsig)
+target_link_libraries(my_target PRIVATE rsig::rsig)
+```
+
+The CMake build requires CMake 4.2 or newer. GoogleTest is required only when
+building tests; set `BUILD_TESTING=OFF` to disable them.
+
+## License
+
+rsig is distributed under the [MIT License](LICENSE.txt).

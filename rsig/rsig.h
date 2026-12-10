@@ -22,15 +22,113 @@
 #pragma once
 
 #include <cassert>
+
+#include <concepts>
+#include <cstddef>
 #include <functional>
 #include <map>
-#include <mutex>
 #include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace rsig
 {
     using connection_id = size_t;
+
+    template <typename... Args>
+    class observer
+    {
+        struct basic_handler
+        {
+            virtual ~basic_handler() = default;
+            virtual void invoke(Args&&... args) = 0;
+        };
+
+        template <typename F>
+        struct handler : basic_handler
+        {
+            F fun;
+
+            template <typename T>
+            explicit handler(T&& fun)
+            : fun(std::forward<T>(fun)) {}
+
+            void invoke(Args&&... args) override
+            {
+                std::invoke(fun, std::forward<Args>(args)...);
+            }
+        };
+
+        template <typename F>
+        static bool is_empty(const F& fun)
+        {
+            if constexpr (std::is_pointer_v<F> || std::is_member_pointer_v<F>)
+                return fun == nullptr;
+            else
+                return false;
+        }
+
+        template <typename Signature>
+        static bool is_empty(const std::function<Signature>& fun)
+        {
+            return !fun;
+        }
+
+#if defined(__cpp_lib_move_only_function)
+        template <typename Signature>
+        static bool is_empty(const std::move_only_function<Signature>& fun)
+        {
+            return !fun;
+        }
+#endif
+
+    public:
+        observer() = default;
+        observer(std::nullptr_t) noexcept {}
+
+        template <typename F>
+            requires (!std::same_as<std::remove_cvref_t<F>, observer> &&
+                      std::is_constructible_v<std::decay_t<F>, F> &&
+                      std::is_invocable_r_v<void, std::decay_t<F>&, Args...>)
+        observer(F&& fun)
+        {
+            if (!is_empty(fun))
+            {
+                impl = std::make_shared<handler<std::decay_t<F>>>(std::forward<F>(fun));
+            }
+        }
+
+        explicit operator bool () const noexcept
+        {
+            return static_cast<bool>(impl);
+        }
+
+        void operator () (Args... args) const
+        {
+            assert(impl);
+            impl->invoke(std::forward<Args>(args)...);
+        }
+
+    private:
+        std::shared_ptr<basic_handler> impl;
+    };
+
+    template <typename... Args>
+    struct serial_dispatch
+    {
+        size_t operator () (const std::vector<observer<Args...>>& tasks, Args... args) const
+        {
+            for (const auto& task : tasks)
+            {
+                assert(task);
+                task(args...);
+            }
+            return tasks.size();
+        }
+    };
 
     struct basic_signal_state
     {
@@ -38,14 +136,23 @@ namespace rsig
         virtual void disconnect(connection_id id) = 0;
     };
 
-    template <typename... Args>
+    template <
+        template <typename...> typename Dispatcher,
+        typename... Args
+    >
     struct signal_state : basic_signal_state
     {
+        using fun_t = observer<Args...>;
+
         mutable std::mutex                              mutex;
         connection_id                                   last_id = 0;
-        std::map<size_t, std::function<void (Args...)>> observers;
+        std::map<size_t, observer<Args...>>             observers;
+        [[no_unique_address]] Dispatcher<Args...>       dispatch;
 
-        connection_id connect(std::function<void(Args...)> fun)
+        explicit signal_state(Dispatcher<Args...> dispatch = {})
+        : dispatch(std::move(dispatch)) {}
+
+        connection_id connect(fun_t fun)
         {
             if (!fun)
             {
@@ -60,22 +167,35 @@ namespace rsig
 
         void disconnect(connection_id id) override
         {
-            std::lock_guard lk(mutex);
-            auto c = observers.erase(id);
-            if (c != 1)
+            auto node = [&] {
+                auto lk = std::lock_guard(mutex);
+                return observers.extract(id);
+            }();
+
+            if (node.empty())
             {
                 throw std::runtime_error("Invalid connection id.");
             }
         }
 
-        size_t emit(Args... args)
+        auto snapshot() const
         {
             auto lk = std::lock_guard(mutex);
-            for (auto& [id, fun] : observers)
+
+            auto result = std::vector<observer<Args...>>{};
+            result.reserve(observers.size());
+
+            for (const auto& [id, fun] : observers)
             {
-                fun(args...);
+                result.push_back(fun);
             }
-            return observers.size();
+
+            return result;
+        }
+
+        decltype(auto) emit(Args... args) const
+        {
+            return dispatch(snapshot(), std::forward<Args>(args)...);
         }
     };
 
@@ -105,27 +225,35 @@ namespace rsig
     //! emits the signal is the same that will call the functions. The signal
     //! is secured by a mutex, thus it may create contention when emitting
     //! a signal with a function that runs long.
-    template <typename... Args>
-    class signal
+    template <
+        template <typename...> typename Dispatcher,
+        typename... Args
+    >
+    class basic_signal
     {
     public:
+        using fun_t = observer<Args...>;
+
         //! Constructor
-        signal()
-        : state(std::make_shared<signal_state<Args...>>()) {}
+        basic_signal()
+        : state(std::make_shared<signal_state<Dispatcher, Args...>>()) {}
+
+        basic_signal(Dispatcher<Args...> dispatch)
+        : state(std::make_shared<signal_state<Dispatcher, Args...>>(std::move(dispatch))) {}
 
         //! Move Constructor
-        signal(signal<Args...>&& other) noexcept
+        basic_signal(basic_signal&& other) noexcept
         : state(std::move(other.state)) {}
 
         //! Destructor
-        ~signal() = default;
+        ~basic_signal() = default;
 
         //! Move Assignment
-        signal<Args...>& operator = (signal<Args...>&& other) noexcept
+        basic_signal& operator = (basic_signal&& other) noexcept
         {
             if (this != &other)
             {
-                state = std::move(other.state);
+                state    = std::move(other.state);
             }
             return *this;
         }
@@ -137,7 +265,7 @@ namespace rsig
         //!
         //! @warning If the context, like lambda captures, lifetime is shorter
         //! than the signal, the observer must be disconnected.
-        connection connect(std::function<void(Args...)> fun)
+        connection connect(fun_t fun)
         {
             assert(state);
             return connection{
@@ -162,19 +290,21 @@ namespace rsig
         //!
         //! @param args the values of this signal event
         //! @return the number of called functions
-        size_t emit(Args... args) const
+        decltype(auto) emit(Args... args) const
         {
             assert(state);
             return state->emit(std::forward<Args>(args)...);
         }
 
     private:
-        std::shared_ptr<signal_state<Args...>> state;
+        std::shared_ptr<signal_state<Dispatcher, Args...>> state;
 
-        signal(const signal<Args...>&) = delete;
-        signal<Args...>& operator = (const signal<Args...>&) = delete;
+        basic_signal(const basic_signal&) = delete;
+        basic_signal& operator = (const basic_signal&) = delete;
     };
 
+    template <typename... Args>
+    using signal = basic_signal<serial_dispatch, Args...>;
 
     //! Helper for Automatic Disconnection
     //!
