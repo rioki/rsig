@@ -45,6 +45,9 @@ jobs:
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends autoconf autoconf-archive automake libtool libxmu-dev libxi-dev libgl-dev mono-complete \
           libxcursor-dev libxrandr-dev libxinerama-dev libxfixes-dev libxss-dev libxtst-dev
+    - name: Install macOS dependencies
+      if: runner.os == 'macOS'
+      run: brew install mono
     - name: Checkout
       uses: actions/checkout@v3
 
