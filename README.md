@@ -167,48 +167,53 @@ Its call operator receives the snapshot as a vector of
 `rsig::observer<Args...>` objects followed by the emitted arguments.
 It must be callable on a const dispatcher object.
 
-For example, the following dispatcher defers execution to a queue without
-introducing any threads:
+For example, an asynchronous signal can be implemented using the application's
+existing scheduling infrastructure:
 
 ```cpp
-template <typename... Args>
-struct deferred_dispatch
-{
-    std::vector<std::function<void()>>* queue;
+// Provided by your application's scheduling infrastructure.
+void schedule(std::move_only_function<void()> task);
 
+template <typename... Args>
+struct async_dispatch
+{
     void operator()(std::vector<rsig::observer<Args...>> tasks,
                     Args... args) const
     {
         for (auto& task : tasks)
         {
-            queue->push_back(std::bind(std::move(task), args...));
+            schedule([task = std::move(task), ...args = args] {
+                task(args...);
+            });
         }
     }
 };
+
+template <typename... Args>
+using async_signal = rsig::basic_signal<async_dispatch, Args...>;
 ```
+
+The resulting signal has the same interface as a regular signal:
 
 ```cpp
-auto queue = std::vector<std::function<void()>>{};
-auto changed = rsig::basic_signal<deferred_dispatch, int>{{&queue}};
+auto changed = async_signal<int>{};
 
 changed.connect([](int value) {
-    // Handle value.
+    // Executed asynchronously.
 });
 
-changed.emit(42); // Queues the observer without executing it.
-
-for (auto& task : queue)
-{
-    task();
-}
-queue.clear();
+changed.emit(42);
 ```
 
-This example is intended for value arguments and single-threaded use.
-A production dispatcher must provide appropriate synchronization and ensure
-that observer objects and arguments remain valid until invocation. References
-require particular care when execution is deferred. Copies of an observer share
-the same underlying callable.
+Assuming `schedule()` enqueues work without waiting for completion, this is
+fire-and-forget dispatch. Each observer is scheduled independently and may
+execute concurrently. The scheduled tasks own their observer handles and
+copies of the emitted arguments.
+
+This example is intended for copyable value arguments. A production dispatcher
+must define its argument ownership and exception handling policies, ensure
+that referenced objects remain valid and support concurrent scheduling if
+the signal can be emitted concurrently.
 
 The dispatcher policy is selected at compile time. rsig does not impose a
 thread pool, scheduler or additional type-erased dispatch interface.
