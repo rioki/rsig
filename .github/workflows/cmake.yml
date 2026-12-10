@@ -100,8 +100,8 @@ jobs:
         configurePreset: ${{ matrix.configuration }}
         buildPreset: ${{ matrix.configuration }}
 
-    - name: Build (Linux)
-      if: runner.os == 'Linux'
+    - name: Build (Unix)
+      if: runner.os != 'Windows'
       shell: bash
       run: |
         unset VCPKG_FORCE_SYSTEM_BINARIES
