@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Introduced `basic_signal` with compile-time dispatcher policies for custom execution strategies, including asynchronous and parallel dispatch.
+- Added support for move-only observers and persistent callable identity.
+- Enabled recursive emission and connecting or disconnecting observers during emission.
+- Added tests for dispatcher integration, argument forwarding, observer identity and move-only observers.
+- Added installable CMake package configuration and the `rsig::rsig` target.
+
+### Changed
+
+- **Breaking:** Requires C++23 and a standard library supporting `std::move_only_function`.
+- **Breaking:** Emission takes a snapshot of observers and releases the registration mutex before dispatch. Concurrent emissions may invoke the same observer concurrently.
+- **Breaking:** Disconnection affects future snapshots only; it does not wait for or cancel outstanding observer invocations.
+- `emit()` returns the number of observers in the emission snapshot, regardless of dispatcher execution strategy.
+- `signal<Args...>` is now an alias for `basic_signal<serial_dispatch, Args...>`. Ordinary signal declarations and usage remain unchanged.
+- Updated the build to CMake 4.2 and CTest discovery. Removed the standalone Visual Studio solution and project files.
+- CMake package compatibility is restricted to the same minor version during initial development.
+
+### Fixed
+
+- Observer destruction on disconnection occurs outside the registration mutex, avoiding reentrant destructor deadlocks.
+
 ## [0.2.1] - 2026-05-21
 
 ### Fixed
@@ -13,12 +37,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.2.0] - 2025-11-27
 
-## Added
+### Added
 
 - Made signal movable.
 - Added slot for automatic disconnection.
 
-## Deprecated
+### Deprecated
 
 - Marked mem_fun for deprecation.
 
@@ -40,10 +64,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Implement basic signal handling.
 - Implement utility mem_fun to simply connection to member functions.
 
-[Unreleased]: https://github.com/rioki/rsig/commits/master
+[Unreleased]: https://github.com/rioki/rsig/compare/v0.2.1...master
 
-[0.1.0]: https://github.com/rioki/c9y/commits/v0.1.0
-[0.1.1]: https://github.com/rioki/c9y/compare/v0.1.0...v0.1.1
-[0.2.0]: https://github.com/rioki/c9y/compare/v0.1.1...v0.2.0
-[0.2.1]: https://github.com/rioki/c9y/compare/v0.2.0...v0.2.1
+[0.1.0]: https://github.com/rioki/rsig/commits/v0.1.0
+[0.1.1]: https://github.com/rioki/rsig/compare/v0.1.0...v0.1.1
+[0.2.0]: https://github.com/rioki/rsig/compare/v0.1.1...v0.2.0
+[0.2.1]: https://github.com/rioki/rsig/compare/v0.2.0...v0.2.1
 
