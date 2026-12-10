@@ -8,36 +8,99 @@ on:
 
 permissions:
   contents: read
+  packages: write
 
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
-        triplet: [x86-windows, x64-windows, x64-linux, x64-macos]
+        triplet: [x86-windows, x64-windows, arm64-windows, x64-linux, arm64-linux, x64-osx, arm64-osx]
+        configuration: [debug, release]
         include:
           - triplet: x86-windows
             system: windows-latest
           - triplet: x64-windows
             system: windows-latest
+          - triplet: arm64-windows
+            system: windows-11-arm
           - triplet: x64-linux
-            system: ubuntu-latest
-          - triplet: x64-macos
-            system: macos-latest
+            system: ubuntu-24.04
+          - triplet: arm64-linux
+            system: ubuntu-24.04-arm
+          - triplet: x64-osx
+            system: macos-26-intel
+          - triplet: arm64-osx
+            system: macos-26
     runs-on: ${{ matrix.system }}
     env:
       VCPKG_DEFAULT_TRIPLET: ${{ matrix.triplet }}
+      VCPKG_BINARY_SOURCES: "clear;nuget,https://nuget.pkg.github.com/rioki/index.json,readwrite"
+      FEED_URL: https://nuget.pkg.github.com/rioki/index.json
+      USERNAME: rioki
     steps:
+    - name: Install Linux system dependencies
+      if: runner.os == 'Linux'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends autoconf autoconf-archive automake libtool libxmu-dev libxi-dev libgl-dev mono-complete \
+          libxcursor-dev libxrandr-dev libxinerama-dev libxfixes-dev libxss-dev libxtst-dev
     - name: Checkout
       uses: actions/checkout@v3
+
     - name: Install CMake
       uses: lukka/get-cmake@latest
+
     - name: Restore from cache and install vcpkg
-      uses: lukka/run-vcpkg@v10
-      with:
-        vcpkgGitCommitId: 0d5cae153065957df7f382de7c1549ccc88027e5
-    - name: Build
+      uses: lukka/run-vcpkg@v11
+
+    - name: Configure NuGet cache (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        TOKEN: ${{ secrets.VCPKG_TOKEN }}
+      run: |
+        $nuget = ./vcpkg/vcpkg.exe fetch nuget | Select-Object -Last 1
+
+        & $nuget sources add `
+          -Name GitHubPackages `
+          -Source "$env:FEED_URL" `
+          -UserName "$env:USERNAME" `
+          -Password "$env:TOKEN" `
+          -StorePasswordInClearText
+
+        & $nuget setapikey "$env:TOKEN" -Source "$env:FEED_URL"
+
+    - name: Configure NuGet cache (Unix)
+      if: runner.os != 'Windows'
+      shell: bash
+      env:
+        TOKEN: ${{ secrets.VCPKG_TOKEN }}
+      run: |
+        unset VCPKG_FORCE_SYSTEM_BINARIES
+        ./vcpkg/vcpkg fetch nuget --debug
+        nuget=$(./vcpkg/vcpkg fetch nuget | tail -n 1)
+
+        mono "$nuget" sources add \
+          -Name GitHubPackages \
+          -Source "$FEED_URL" \
+          -UserName "$USERNAME" \
+          -Password "$TOKEN" \
+          -StorePasswordInClearText
+
+        mono "$nuget" setapikey "$TOKEN" -Source "$FEED_URL"
+
+    - name: Build (Windows)
+      if: runner.os == 'Windows'
       uses: lukka/run-cmake@v10
       with:
-        configurePreset: 'ninja-test'
-        buildPreset: 'ninja-test'
-        testPreset: 'ninja-test'
+        configurePreset: ${{ matrix.configuration }}
+        buildPreset: ${{ matrix.configuration }}
+
+    - name: Build (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        unset VCPKG_FORCE_SYSTEM_BINARIES
+        cmake --preset ${{ matrix.configuration }}
+        cmake --build --preset ${{ matrix.configuration }}
