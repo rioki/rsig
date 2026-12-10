@@ -1,10 +1,12 @@
-cmake_minimum_required(VERSION 4.0)
-project(rsig CXX)
+cmake_minimum_required(VERSION 4.2)
+project(rsig VERSION 0.2.0 LANGUAGES CXX)
 
-set(CMAKE_SHARED_LIBRARY_PREFIX)
-set(CMAKE_STATIC_LIBRARY_PREFIX)
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(GTest CONFIG REQUIRED)
+
+include(CTest)
 
 set(HEADERS_RSIG
   rsig/rsig.h
@@ -12,16 +14,11 @@ set(HEADERS_RSIG
 
 enable_testing()
 
-set(SOURCES_RSIG_TEST
-  rsig-test/main.cpp
+include_directories(.)
+include(GoogleTest)
+add_executable(rsig-test
   rsig-test/signal_test.cpp
   rsig-test/slot_test.cpp
 )
-
-include_directories(.)
-add_executable(rsig-test ${SOURCES_RSIG_TEST})
-set_target_properties(rsig-test PROPERTIES
-  CXX_STANDARD 20
-)
-target_link_libraries(rsig-test PRIVATE GTest::gtest)
-add_test(rsig-test rsig-test)
+target_link_libraries(rsig-test PRIVATE GTest::gtest GTest::gtest_main)
+gtest_discover_tests(rsig-test)
