@@ -107,3 +107,5 @@ jobs:
         unset VCPKG_FORCE_SYSTEM_BINARIES
         cmake --preset ${{ matrix.configuration }}
         cmake --build --preset ${{ matrix.configuration }}
+    - name: Test
+      run: ctest --preset ${{ matrix.configuration }} --output-on-failure
