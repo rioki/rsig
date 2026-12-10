@@ -22,12 +22,13 @@
 #pragma once
 
 #include <cassert>
+
 #include <functional>
 #include <map>
-#include <mutex>
 #include <memory>
-#include <utility>
+#include <mutex>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace rsig
@@ -35,9 +36,34 @@ namespace rsig
     using connection_id = size_t;
 
     template <typename... Args>
+    struct observer
+    {
+        using fun_t = std::move_only_function<void(Args...)>;
+
+        std::shared_ptr<fun_t> handler;
+
+        observer() = default;
+
+        explicit observer(fun_t fun)
+        : handler(std::make_shared<fun_t>(std::move(fun))) {}
+
+        explicit operator bool () const
+        {
+            return handler && static_cast<bool>(*handler);
+        }
+
+        void operator () (Args... args) const
+        {
+            assert(handler);
+            assert(*handler);
+            (*handler)(std::forward<Args>(args)...);
+        }
+    };
+
+    template <typename... Args>
     struct serial_dispatch
     {
-        void operator () (const std::vector<std::function<void(Args...)>>& tasks, Args... args) const
+        void operator () (const std::vector<observer<Args...>>& tasks, Args... args) const
         {
             for (const auto& task : tasks)
             {
@@ -59,15 +85,17 @@ namespace rsig
     >
     struct signal_state : basic_signal_state
     {
+        using fun_t = std::move_only_function<void(Args...)>;
+
         mutable std::mutex                              mutex;
         connection_id                                   last_id = 0;
-        std::map<size_t, std::function<void (Args...)>> observers;
+        std::map<size_t, observer<Args...>>             observers;
         [[no_unique_address]] Dispatcher<Args...>       dispatch;
 
         explicit signal_state(Dispatcher<Args...> dispatch = {})
         : dispatch(std::move(dispatch)) {}
 
-        connection_id connect(std::function<void(Args...)> fun)
+        connection_id connect(fun_t fun)
         {
             if (!fun)
             {
@@ -82,9 +110,12 @@ namespace rsig
 
         void disconnect(connection_id id) override
         {
-            std::lock_guard lk(mutex);
-            auto c = observers.erase(id);
-            if (c != 1)
+            auto node = [&] {
+                auto lk = std::lock_guard(mutex);
+                return observers.extract(id);
+            }();
+
+            if (node.empty())
             {
                 throw std::runtime_error("Invalid connection id.");
             }
@@ -94,7 +125,7 @@ namespace rsig
         {
             auto lk = std::lock_guard(mutex);
 
-            auto result = std::vector<std::function<void(Args...)>>{};
+            auto result = std::vector<observer<Args...>>{};
             result.reserve(observers.size());
 
             for (const auto& [id, fun] : observers)
@@ -147,6 +178,8 @@ namespace rsig
     class basic_signal
     {
     public:
+        using fun_t = std::move_only_function<void(Args...)>;
+
         //! Constructor
         basic_signal()
         : state(std::make_shared<signal_state<Dispatcher, Args...>>()) {}
@@ -178,7 +211,7 @@ namespace rsig
         //!
         //! @warning If the context, like lambda captures, lifetime is shorter
         //! than the signal, the observer must be disconnected.
-        connection connect(std::function<void(Args...)> fun)
+        connection connect(fun_t fun)
         {
             assert(state);
             return connection{

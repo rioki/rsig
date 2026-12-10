@@ -28,7 +28,7 @@ struct deferred_dispatch
 {
     std::vector<std::function<void()>>* queue;
 
-    void operator()(std::vector<std::function<void(Args...)>> tasks, Args... args) const
+    void operator()(std::vector<rsig::observer<Args...>> tasks, Args... args) const
     {
         for (auto& task : tasks)
         {
@@ -83,3 +83,37 @@ TEST(dispatcher, reference_argument)
 
     EXPECT_EQ(value, 2);
 }
+
+TEST(dispatcher, move_only_observer)
+{
+    auto sig = rsig::signal<int>{};
+    auto result = 0;
+    auto ptr = std::make_unique<int>(40);
+
+    sig.connect([&, ptr = std::move(ptr)](int value) {
+        result = *ptr + value;
+    });
+
+    EXPECT_EQ(sig.emit(2), 1u);
+    EXPECT_EQ(result, 42);
+
+    EXPECT_EQ(sig.emit(3), 1u);
+    EXPECT_EQ(result, 43);
+}
+
+TEST(dispatcher, observer_identity)
+{
+    auto sig = rsig::signal<>{};
+    auto result = 0;
+
+    sig.connect([&, count = 0]() mutable {
+        result = ++count;
+    });
+
+    sig.emit();
+    EXPECT_EQ(result, 1);
+
+    sig.emit();
+    EXPECT_EQ(result, 2);
+}
+
