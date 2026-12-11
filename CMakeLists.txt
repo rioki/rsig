@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 4.2)
-project(rsig VERSION 0.2.0 LANGUAGES CXX)
+project(rsig VERSION 0.3.0 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
