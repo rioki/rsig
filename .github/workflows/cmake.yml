@@ -34,8 +34,8 @@ jobs:
     runs-on: ${{ matrix.system }}
     env:
       VCPKG_DEFAULT_TRIPLET: ${{ matrix.triplet }}
-      VCPKG_BINARY_SOURCES: "clear;default,readwrite"
-      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.vcpkg-archives
+      VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/.vcpkg-archives,readwrite"
+      VCPKG_CACHE_DIR: ${{ github.workspace }}/.vcpkg-archives
     steps:
     - name: Install Linux system dependencies
       if: runner.os == 'Linux'
@@ -53,16 +53,16 @@ jobs:
       id: vcpkg-cache
       shell: bash
       run: |
-        cmake -E make_directory "$VCPKG_DEFAULT_BINARY_CACHE"
+        cmake -E make_directory "$VCPKG_CACHE_DIR"
         printf 'image=%s-%s\n' "$ImageOS" "$ImageVersion" >> "$GITHUB_OUTPUT"
 
     - name: Cache vcpkg binaries
       uses: actions/cache@v5
       with:
-        path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
-        key: vcpkg-${{ matrix.triplet }}-${{ steps.vcpkg-cache.outputs.image }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+        path: ${{ env.VCPKG_CACHE_DIR }}
+        key: vcpkg-archives-${{ matrix.triplet }}-${{ steps.vcpkg-cache.outputs.image }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
         restore-keys: |
-          vcpkg-${{ matrix.triplet }}-${{ steps.vcpkg-cache.outputs.image }}-
+          vcpkg-archives-${{ matrix.triplet }}-${{ steps.vcpkg-cache.outputs.image }}-
 
     - name: Restore from cache and install vcpkg
       uses: lukka/run-vcpkg@v11
