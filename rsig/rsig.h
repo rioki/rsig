@@ -24,6 +24,7 @@
 #include <cassert>
 
 #include <concepts>
+#include <condition_variable>
 #include <cstddef>
 #include <functional>
 #include <map>
@@ -390,6 +391,122 @@ namespace rsig
     private:
         rsig::connection conn;
     };
+
+    //! Controls entry to a group of observer callbacks during receiver shutdown.
+    //!
+    //! Wrap each callback that uses the receiver. Before destroying the receiver,
+    //! close this lifetime, disconnect its slots and wait for admitted callbacks.
+    //! Callbacks in existing snapshots can still run their wrappers and will skip
+    //! the underlying callable if they have not entered before close().
+    class lifetime
+    {
+        struct state
+        {
+            std::mutex mutex;
+            std::condition_variable drained;
+            size_t active = 0;
+            bool closed = false;
+
+            bool try_enter()
+            {
+                auto lk = std::lock_guard(mutex);
+                if (closed)
+                {
+                    return false;
+                }
+                ++active;
+                return true;
+            }
+
+            void leave()
+            {
+                auto lk = std::lock_guard(mutex);
+                if (--active == 0 && closed)
+                {
+                    drained.notify_all();
+                }
+            }
+        };
+
+        struct invocation
+        {
+            state& shared;
+
+            ~invocation()
+            {
+                shared.leave();
+            }
+        };
+
+    public:
+        lifetime() = default;
+        lifetime(const lifetime&) = delete;
+        lifetime& operator=(const lifetime&) = delete;
+
+        //! Close the lifetime without waiting for callbacks.
+        ~lifetime()
+        {
+            close();
+        }
+
+        //! Permanently prevent further callbacks from entering. May be called
+        //! repeatedly, including from within a wrapped callback.
+        void close()
+        {
+            auto lk = std::lock_guard(shared->mutex);
+            shared->closed = true;
+            if (shared->active == 0)
+            {
+                shared->drained.notify_all();
+            }
+        }
+
+        //! Wait until the lifetime is closed and all admitted callbacks have
+        //! returned or unwound. Call close() first for receiver shutdown.
+        //! Do not wait from an admitted callback or block its progress.
+        void wait() const
+        {
+            auto lk = std::unique_lock(shared->mutex);
+            shared->drained.wait(lk, [this] {
+                return shared->closed && shared->active == 0;
+            });
+        }
+
+        //! Wrap a synchronous callable. Entry is checked when the wrapper runs.
+        //! Concurrent calls still require synchronization of the callable and
+        //! receiver. Work launched by the callable needs its own lifetime protection.
+        template <typename F>
+        auto wrap(F&& fun) const
+        {
+            return [shared = shared, fun = std::forward<F>(fun)]<typename... Args>(Args&&... args) mutable
+                requires std::invocable<std::decay_t<F>&, Args...>
+            {
+                if (shared->try_enter())
+                {
+                    auto guard = invocation{*shared};
+                    std::invoke(fun, std::forward<Args>(args)...);
+                }
+            };
+        }
+
+    private:
+        std::shared_ptr<state> shared = std::make_shared<state>();
+    };
+
+    //! Bind a callable to a weak receiver. If the receiver still exists when
+    //! invoked, keep it alive through the call and pass it as the first argument.
+    template <typename T, typename F>
+    auto weak_bind(std::weak_ptr<T> target, F&& fun)
+    {
+        return [target = std::move(target), fun = std::forward<F>(fun)]<typename... Args>(Args&&... args) mutable
+            requires std::invocable<std::decay_t<F>&, T&, Args...>
+        {
+            if (auto receiver = target.lock())
+            {
+                std::invoke(fun, *receiver, std::forward<Args>(args)...);
+            }
+        };
+    }
 
     template<typename Class, class Ret, class... Args>
     using method_pointer = Ret(Class::*)(Args...);
