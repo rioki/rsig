@@ -38,6 +38,10 @@ namespace rsig
 {
     using connection_id = size_t;
 
+    //! Shared handle to a callable, including move-only callables.
+    //!
+    //! Copies share the same callable and its state. Concurrent invocations
+    //! require appropriate synchronization by the caller.
     template <typename... Args>
     class observer
     {
@@ -116,6 +120,13 @@ namespace rsig
         std::shared_ptr<basic_handler> impl;
     };
 
+    //! Synchronously invokes observers in connection order on the emitting thread.
+    //!
+    //! Value arguments are copied for each observer; reference arguments retain
+    //! their reference semantics. Move-only value and rvalue-reference arguments
+    //! are not supported. Exceptions propagate and interrupt the emission.
+    //! Returns the snapshot size on successful completion. Concurrent emissions
+    //! are not serialized with respect to one another.
     template <typename... Args>
     struct serial_dispatch
     {
@@ -201,12 +212,20 @@ namespace rsig
 
     //! Handle to a signal / observer connection.
     //!
+    //! Destroying a handle does not disconnect the observer or keep the signal alive.
+    //! Copies refer to the same registration; disconnect it only once.
+    //!
     //! @note The connection struct is to be considered opaque to the user.
     struct connection
     {
         connection_id                     id = 0u;
         std::weak_ptr<basic_signal_state> wstate;
 
+        //! Remove the observer from future emission snapshots and clear this handle.
+        //!
+        //! An empty handle or expired signal requires no action. Existing snapshots
+        //! are unaffected; this operation neither waits for nor cancels invocations.
+        //! @pre If the signal still exists, a nonempty handle must refer to an active registration.
         void disconnect()
         {
             if (auto state = wstate.lock())
@@ -218,13 +237,18 @@ namespace rsig
         }
     };
 
-    //! A thread safe signal multiplexer.
+    //! A signal multiplexer with a customizable dispatch policy.
     //!
-    //! @note The signal class is thread safe. You can connect, disconnect and
-    //! emit from multiple threads, just keep the object alive. The thread that
-    //! emits the signal is the same that will call the functions. The signal
-    //! is secured by a mutex, thus it may create contention when emitting
-    //! a signal with a function that runs long.
+    //! Each emission takes a snapshot of registered observers and releases the
+    //! registration mutex before dispatch. Registration changes affect future
+    //! snapshots only. Recursive emission and registration changes during emission
+    //! are supported.
+    //!
+    //! @note Registration and snapshot creation are thread safe while the signal
+    //! remains alive and is not moved. The dispatcher controls execution and
+    //! completion. Concurrent emissions may invoke the same observer concurrently;
+    //! synchronization of dispatcher state, observer state and referenced objects
+    //! is the caller's responsibility.
     template <
         template <typename...> typename Dispatcher,
         typename... Args
@@ -238,6 +262,7 @@ namespace rsig
         basic_signal()
         : state(std::make_shared<signal_state<Dispatcher, Args...>>()) {}
 
+        //! Construct a signal with the supplied dispatcher instance.
         basic_signal(Dispatcher<Args...> dispatch)
         : state(std::make_shared<signal_state<Dispatcher, Args...>>(std::move(dispatch))) {}
 
@@ -260,11 +285,12 @@ namespace rsig
 
         //! Connect an observer to the signal.
         //!
-        //! @param fun the lambda function that will be called when emit is called.
+        //! @param fun the callable to register, including move-only callables
         //! @return the connection for this observer
+        //! @throws std::invalid_argument if the observer is empty
         //!
-        //! @warning If the context, like lambda captures, lifetime is shorter
-        //! than the signal, the observer must be disconnected.
+        //! @warning Disconnect before destroying objects referenced by the observer
+        //! and ensure all relevant outstanding invocations have completed.
         connection connect(fun_t fun)
         {
             assert(state);
@@ -274,9 +300,12 @@ namespace rsig
             };
         }
 
-        //! Disconnect an observer.
+        //! Remove an observer from future emission snapshots.
         //!
+        //! Existing snapshots are unaffected. This does not wait for or cancel
+        //! outstanding invocations, nor does it clear the caller's connection handle.
         //! @param con the connection returned by connect
+        //! @pre con must identify an active registration in this signal.
         void disconnect(connection con)
         {
             assert(state);
@@ -285,11 +314,13 @@ namespace rsig
 
         //! Emit a signal.
         //!
-        //! Calls all observer functions with the given arguments and returns
-        //! the number of called functions.
+        //! Passes the observer snapshot and arguments to the dispatcher. The
+        //! dispatcher must be callable on a const object and must retain any
+        //! observer handles and arguments needed after dispatch returns.
         //!
         //! @param args the values of this signal event
-        //! @return the number of called functions
+        //! @return the dispatcher's result, including void if applicable
+        //! @note Execution, completion and exception semantics are dispatcher-specific.
         decltype(auto) emit(Args... args) const
         {
             assert(state);
@@ -303,21 +334,25 @@ namespace rsig
         basic_signal& operator = (const basic_signal&) = delete;
     };
 
+    //! Signal using the default synchronous multicast dispatcher.
     template <typename... Args>
     using signal = basic_signal<serial_dispatch, Args...>;
 
-    //! Helper for Automatic Disconnection
+    //! RAII helper for automatic disconnection.
     //!
-    //! The slot class takes a connection and will safely disconenct from
-    //! the signal, if the signal still exists. The signal and slot may have
-    //! varying lifetimes and this will handle it gracefully.
+    //! A slot disconnects its registration when destroyed or replaced, if the
+    //! signal still exists. Do not disconnect the registration through another
+    //! handle while the slot manages it.
+    //!
+    //! Disconnection does not synchronize with outstanding invocations. The caller
+    //! must ensure referenced objects remain alive until those invocations complete.
     class slot
     {
     public:
         //! Create empty slot.
         slot() = default;
 
-        //! Assign a connection to a slot.
+        //! Take responsibility for disconnecting a registration.
         slot(rsig::connection conn)
         : conn(std::move(conn)) {}
 
@@ -342,10 +377,11 @@ namespace rsig
             return *this;
         }
 
-        //! Dissconnect from signal, if present and valid.
+        //! Disconnect the managed registration from future emissions.
         //!
-        //! @note Callign disconnect is allways safe. The worst that
-        //! can happen is that is does nothing.
+        //! An empty slot or expired signal requires no action. Existing snapshots
+        //! are unaffected.
+        //! @pre The managed registration must not have been disconnected elsewhere.
         void disconnect()
         {
             conn.disconnect();

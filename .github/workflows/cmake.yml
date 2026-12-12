@@ -8,7 +8,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
   build:
@@ -35,63 +34,38 @@ jobs:
     runs-on: ${{ matrix.system }}
     env:
       VCPKG_DEFAULT_TRIPLET: ${{ matrix.triplet }}
-      VCPKG_BINARY_SOURCES: "clear;nuget,https://nuget.pkg.github.com/rioki/index.json,readwrite"
-      FEED_URL: https://nuget.pkg.github.com/rioki/index.json
-      USERNAME: rioki
+      VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/.vcpkg-archives,readwrite"
+      VCPKG_CACHE_DIR: ${{ github.workspace }}/.vcpkg-archives
     steps:
     - name: Install Linux system dependencies
       if: runner.os == 'Linux'
       run: |
         sudo apt-get update
-        sudo apt-get install -y --no-install-recommends autoconf autoconf-archive automake libtool libxmu-dev libxi-dev libgl-dev mono-complete \
+        sudo apt-get install -y --no-install-recommends autoconf autoconf-archive automake libtool libxmu-dev libxi-dev libgl-dev \
           libxcursor-dev libxrandr-dev libxinerama-dev libxfixes-dev libxss-dev libxtst-dev
-    - name: Install macOS dependencies
-      if: runner.os == 'macOS'
-      run: brew install mono
     - name: Checkout
       uses: actions/checkout@v3
 
     - name: Install CMake
       uses: lukka/get-cmake@latest
 
+    - name: Prepare vcpkg binary cache
+      id: vcpkg-cache
+      shell: bash
+      run: |
+        cmake -E make_directory "$VCPKG_CACHE_DIR"
+        printf 'image=%s-%s\n' "$ImageOS" "$ImageVersion" >> "$GITHUB_OUTPUT"
+
+    - name: Cache vcpkg binaries
+      uses: actions/cache@v5
+      with:
+        path: ${{ env.VCPKG_CACHE_DIR }}
+        key: vcpkg-archives-${{ matrix.triplet }}-${{ steps.vcpkg-cache.outputs.image }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+        restore-keys: |
+          vcpkg-archives-${{ matrix.triplet }}-${{ steps.vcpkg-cache.outputs.image }}-
+
     - name: Restore from cache and install vcpkg
       uses: lukka/run-vcpkg@v11
-
-    - name: Configure NuGet cache (Windows)
-      if: runner.os == 'Windows'
-      shell: pwsh
-      env:
-        TOKEN: ${{ secrets.VCPKG_TOKEN }}
-      run: |
-        $nuget = ./vcpkg/vcpkg.exe fetch nuget | Select-Object -Last 1
-
-        & $nuget sources add `
-          -Name GitHubPackages `
-          -Source "$env:FEED_URL" `
-          -UserName "$env:USERNAME" `
-          -Password "$env:TOKEN" `
-          -StorePasswordInClearText
-
-        & $nuget setapikey "$env:TOKEN" -Source "$env:FEED_URL"
-
-    - name: Configure NuGet cache (Unix)
-      if: runner.os != 'Windows'
-      shell: bash
-      env:
-        TOKEN: ${{ secrets.VCPKG_TOKEN }}
-      run: |
-        unset VCPKG_FORCE_SYSTEM_BINARIES
-        ./vcpkg/vcpkg fetch nuget --debug
-        nuget=$(./vcpkg/vcpkg fetch nuget | tail -n 1)
-
-        mono "$nuget" sources add \
-          -Name GitHubPackages \
-          -Source "$FEED_URL" \
-          -UserName "$USERNAME" \
-          -Password "$TOKEN" \
-          -StorePasswordInClearText
-
-        mono "$nuget" setapikey "$TOKEN" -Source "$FEED_URL"
 
     - name: Build (Windows)
       if: runner.os == 'Windows'
