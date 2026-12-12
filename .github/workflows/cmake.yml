@@ -8,7 +8,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
   build:
@@ -35,84 +34,38 @@ jobs:
     runs-on: ${{ matrix.system }}
     env:
       VCPKG_DEFAULT_TRIPLET: ${{ matrix.triplet }}
-      # Homebrew no longer provides Intel macOS bottles for Mono.
-      VCPKG_BINARY_SOURCES: ${{ matrix.triplet == 'x64-osx' && 'clear' || 'clear;nuget,https://nuget.pkg.github.com/rioki/index.json,readwrite' }}
-      FEED_URL: https://nuget.pkg.github.com/rioki/index.json
-      USERNAME: rioki
+      VCPKG_BINARY_SOURCES: "clear;default,readwrite"
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.vcpkg-archives
     steps:
     - name: Install Linux system dependencies
       if: runner.os == 'Linux'
       run: |
         sudo apt-get update
-        sudo apt-get install -y --no-install-recommends autoconf autoconf-archive automake libtool libxmu-dev libxi-dev libgl-dev mono-complete \
+        sudo apt-get install -y --no-install-recommends autoconf autoconf-archive automake libtool libxmu-dev libxi-dev libgl-dev \
           libxcursor-dev libxrandr-dev libxinerama-dev libxfixes-dev libxss-dev libxtst-dev
-    - name: Install macOS dependencies
-      if: runner.os == 'macOS' && matrix.triplet != 'x64-osx'
-      run: brew install mono
     - name: Checkout
       uses: actions/checkout@v3
 
     - name: Install CMake
       uses: lukka/get-cmake@latest
 
-    - name: Configure vcpkg file cache (Intel macOS)
-      if: matrix.triplet == 'x64-osx'
+    - name: Prepare vcpkg binary cache
       id: vcpkg-cache
       shell: bash
       run: |
-        cache_dir="$RUNNER_TEMP/vcpkg-archives"
-        mkdir -p "$cache_dir"
-        printf 'VCPKG_BINARY_SOURCES=clear;files,%s,readwrite\n' "$cache_dir" >> "$GITHUB_ENV"
-        toolchain=$( { xcrun clang++ --version && xcrun --show-sdk-version; } | shasum -a 256 | cut -d ' ' -f 1)
-        printf 'toolchain=%s\n' "$toolchain" >> "$GITHUB_OUTPUT"
+        cmake -E make_directory "$VCPKG_DEFAULT_BINARY_CACHE"
+        printf 'image=%s-%s\n' "$ImageOS" "$ImageVersion" >> "$GITHUB_OUTPUT"
 
-    - name: Cache vcpkg binaries (Intel macOS)
-      if: matrix.triplet == 'x64-osx'
+    - name: Cache vcpkg binaries
       uses: actions/cache@v5
       with:
-        path: ${{ runner.temp }}/vcpkg-archives
-        key: vcpkg-${{ matrix.triplet }}-${{ steps.vcpkg-cache.outputs.toolchain }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+        path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+        key: vcpkg-${{ matrix.triplet }}-${{ steps.vcpkg-cache.outputs.image }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
         restore-keys: |
-          vcpkg-${{ matrix.triplet }}-${{ steps.vcpkg-cache.outputs.toolchain }}-
+          vcpkg-${{ matrix.triplet }}-${{ steps.vcpkg-cache.outputs.image }}-
 
     - name: Restore from cache and install vcpkg
       uses: lukka/run-vcpkg@v11
-
-    - name: Configure NuGet cache (Windows)
-      if: runner.os == 'Windows'
-      shell: pwsh
-      env:
-        TOKEN: ${{ secrets.VCPKG_TOKEN }}
-      run: |
-        $nuget = ./vcpkg/vcpkg.exe fetch nuget | Select-Object -Last 1
-
-        & $nuget sources add `
-          -Name GitHubPackages `
-          -Source "$env:FEED_URL" `
-          -UserName "$env:USERNAME" `
-          -Password "$env:TOKEN" `
-          -StorePasswordInClearText
-
-        & $nuget setapikey "$env:TOKEN" -Source "$env:FEED_URL"
-
-    - name: Configure NuGet cache (Unix)
-      if: runner.os != 'Windows' && matrix.triplet != 'x64-osx'
-      shell: bash
-      env:
-        TOKEN: ${{ secrets.VCPKG_TOKEN }}
-      run: |
-        unset VCPKG_FORCE_SYSTEM_BINARIES
-        ./vcpkg/vcpkg fetch nuget --debug
-        nuget=$(./vcpkg/vcpkg fetch nuget | tail -n 1)
-
-        mono "$nuget" sources add \
-          -Name GitHubPackages \
-          -Source "$FEED_URL" \
-          -UserName "$USERNAME" \
-          -Password "$TOKEN" \
-          -StorePasswordInClearText
-
-        mono "$nuget" setapikey "$TOKEN" -Source "$FEED_URL"
 
     - name: Build (Windows)
       if: runner.os == 'Windows'
