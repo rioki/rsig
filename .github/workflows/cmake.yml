@@ -55,6 +55,26 @@ jobs:
     - name: Install CMake
       uses: lukka/get-cmake@latest
 
+    - name: Configure vcpkg file cache (Intel macOS)
+      if: matrix.triplet == 'x64-osx'
+      id: vcpkg-cache
+      shell: bash
+      run: |
+        cache_dir="$RUNNER_TEMP/vcpkg-archives"
+        mkdir -p "$cache_dir"
+        printf 'VCPKG_BINARY_SOURCES=clear;files,%s,readwrite\n' "$cache_dir" >> "$GITHUB_ENV"
+        toolchain=$( { xcrun clang++ --version && xcrun --show-sdk-version; } | shasum -a 256 | cut -d ' ' -f 1)
+        printf 'toolchain=%s\n' "$toolchain" >> "$GITHUB_OUTPUT"
+
+    - name: Cache vcpkg binaries (Intel macOS)
+      if: matrix.triplet == 'x64-osx'
+      uses: actions/cache@v5
+      with:
+        path: ${{ runner.temp }}/vcpkg-archives
+        key: vcpkg-${{ matrix.triplet }}-${{ steps.vcpkg-cache.outputs.toolchain }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+        restore-keys: |
+          vcpkg-${{ matrix.triplet }}-${{ steps.vcpkg-cache.outputs.toolchain }}-
+
     - name: Restore from cache and install vcpkg
       uses: lukka/run-vcpkg@v11
 
