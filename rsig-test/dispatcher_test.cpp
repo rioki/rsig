@@ -21,6 +21,10 @@
 
 #include <rsig/rsig.h>
 
+#include <chrono>
+#include <future>
+#include <latch>
+
 #include <gtest/gtest.h>
 
 template <typename... Args>
@@ -55,6 +59,97 @@ TEST(dispatcher, deferred_dispatch)
     queue.front()();
 
     EXPECT_EQ(value, 42);
+}
+
+TEST(lifetime, skips_queued_callback_after_close)
+{
+    auto queue = std::vector<std::function<void()>>{};
+    auto sig = rsig::basic_signal<deferred_dispatch, int>{{&queue}};
+    auto target = std::make_unique<int>(0);
+    {
+        auto lifetime = rsig::lifetime{};
+        auto slot = rsig::slot{sig.connect(lifetime.wrap(
+            [&target, receiver = target.get(), offset = std::make_unique<int>(2)](int value) {
+                ASSERT_EQ(target.get(), receiver);
+                *receiver = value + *offset;
+            }
+        ))};
+
+        sig.emit(40);
+        sig.emit(99);
+        ASSERT_EQ(queue.size(), 2u);
+        queue[0]();
+        EXPECT_EQ(*target, 42);
+
+        lifetime.close();
+        slot.disconnect();
+        lifetime.wait();
+        target.reset();
+    }
+
+    queue[1]();
+}
+
+TEST(lifetime, waits_for_admitted_callback_to_unwind)
+{
+    auto lifetime = rsig::lifetime{};
+    auto sig = rsig::signal<>{};
+    auto entered = std::latch{1};
+    auto release = std::latch{1};
+
+    sig.connect(lifetime.wrap([&] {
+        entered.count_down();
+        release.wait();
+        throw std::runtime_error("observer failed");
+    }));
+
+    auto emission = std::async(std::launch::async, [&] { sig.emit(); });
+    entered.wait();
+    lifetime.close();
+
+    auto start_wait = std::latch{1};
+    auto completion = std::async(std::launch::async, [&] {
+        start_wait.count_down();
+        lifetime.wait();
+    });
+    start_wait.wait();
+    EXPECT_EQ(completion.wait_for(std::chrono::milliseconds{20}),
+              std::future_status::timeout);
+
+    release.count_down();
+    EXPECT_THROW(emission.get(), std::runtime_error);
+    completion.get();
+    EXPECT_EQ(sig.emit(), 1u);
+}
+
+TEST(lifetime, destructor_closes_wrappers)
+{
+    auto sig = rsig::signal<>{};
+    {
+        auto lifetime = rsig::lifetime{};
+        sig.connect(lifetime.wrap([] { ADD_FAILURE() << "Closed lifetime admitted a call"; }));
+    }
+
+    EXPECT_EQ(sig.emit(), 1u);
+}
+
+TEST(dispatcher, weak_bind_keeps_receiver_alive_during_call)
+{
+    auto owner = std::make_shared<int>(42);
+    auto weak = std::weak_ptr{owner};
+    auto calls = 0;
+    auto sig = rsig::signal<>{};
+    sig.connect(rsig::weak_bind(weak, [&](int& value) {
+        ++calls;
+        owner.reset();
+        EXPECT_EQ(value, 42);
+        EXPECT_FALSE(weak.expired());
+    }));
+
+    EXPECT_EQ(sig.emit(), 1u);
+    EXPECT_TRUE(weak.expired());
+    EXPECT_EQ(sig.emit(), 1u);
+    EXPECT_EQ(calls, 1);
 }
 
 TEST(dispatcher, multicast_value)

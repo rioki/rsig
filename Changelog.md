@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added `rsig::lifetime` to skip callbacks that have yet to enter during receiver shutdown and wait for callbacks already admitted to finish.
+- Added `rsig::weak_bind` to keep a shared receiver alive during a callback and skip the callback if the receiver has expired.
+
 ## [0.3.0] - 2026-12-10
 
 ### Added

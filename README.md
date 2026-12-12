@@ -105,6 +105,52 @@ above, the caller must ensure that no outstanding invocation accesses the
 controller after its lifetime ends. This matters whenever emissions overlap
 with destruction, particularly with asynchronous dispatch.
 
+### Receiver Shutdown
+
+When a callback can overlap with receiver destruction, use `rsig::lifetime`
+to wrap callbacks that access the receiver. One lifetime can guard callbacks
+connected to several signals. The check runs when a dispatcher invokes the
+wrapper, so it also applies to callbacks queued before shutdown.
+
+```cpp
+struct Receiver
+{
+    void on_move(int x, int y);
+};
+
+auto moved = rsig::signal<int, int>{};
+auto lifetime = rsig::lifetime{};
+auto controller = std::make_unique<Receiver>();
+auto move_slot = rsig::slot{moved.connect(lifetime.wrap(
+    [receiver = controller.get()](int x, int y) {
+        receiver->on_move(x, y);
+    }
+))};
+
+// Before destroying the controller or tearing down its state:
+lifetime.close();
+move_slot.disconnect();
+lifetime.wait();
+controller.reset();
+```
+
+Closing is permanent and prevents further callbacks from entering. Waiting
+covers calls admitted before closing, including calls that throw. Call
+`wait()` from a context that lets those callbacks finish. Destroying the
+lifetime object closes it without waiting. Work launched by a callback needs
+its own lifetime protection.
+
+For a receiver already owned by a `shared_ptr`, use `rsig::weak_bind` to hold
+it alive for the duration of a call. A callback whose receiver has expired
+is skipped.
+
+```cpp
+auto controller = std::make_shared<Receiver>();
+auto move_slot = rsig::slot{moved.connect(
+    rsig::weak_bind(std::weak_ptr{controller}, &Receiver::on_move)
+)};
+```
+
 ## Emission Semantics
 
 Each emission takes a snapshot of the registered observers before dispatch.
